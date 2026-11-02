@@ -1,0 +1,128 @@
+\documentclass{ctexart}
+\usepackage{float}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{listings}
+\usepackage{xcolor}
+\lstset{
+    basicstyle=\ttfamily\small,
+    keywordstyle=\color{blue},
+    commentstyle=\color{gray},
+    stringstyle=\color{red},
+    showstringspaces=false,
+    frame=single,      % 单线边框
+    numbers=left,      % 行号在左侧
+    numberstyle=\tiny\color{gray}
+}
+
+\date{\today}
+\author{}
+\title{Operating System LAB}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+\newpage
+
+\section{环境准备}
+\subsection{购买服务器}
+\noindent
+略
+\subsection{连接服务器}
+\textbf{root用户登录}\\
+使用购买服务器时分配的密钥连接root用户\\
+\verb|ssh -i ~/keyname root@ip|\\
+连接结果如图\ref{ssh_login}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width = 0.49\textwidth]{ssh_login.png}
+    \caption{首次root用户登录}
+    \label{ssh_login}
+\end{figure}
+\noindent
+生成ssh密钥对\\
+\verb|ssh-keygen -t ed25519 -f ~/.ssh/oslab_course|\\
+将公钥上传到服务器\\
+\verb|scp ~/.ssh/oslab\_course.pub root@YOUR_EIP:/root/oslab\_course.pub|
+
+\textbf{创建普通用户}\\
+如图\ref{ssh_createuser}
+添加用户\\
+\verb|useradd -m -s /bin/bash oslab|\\
+禁用密码登录\\
+\verb|usermod -p "*" oslab|\\
+创建初始\verb|.ssh|目录\\
+\verb|install -d -m 700 -o oslab -g oslab /home/oslab/.ssh|\\
+设置公钥\\
+\verb|install -d -m 700 -o oslab -g oslab /home/oslab/.ssh|\\
+\begin{figure}[h]
+    \centering
+    \includegraphics[width = 0.49\textwidth]{ssh_createuser.png}
+    \caption{创建普通用户}
+    \label{ssh_createuser}
+\end{figure}
+\noindent
+添加\verb|.ssh/config|配置:
+\begin{verbatim}
+Host oslab-server
+    HostName 1.95.90.137
+    User oslab
+    IdentityFile ~/.ssh/oslab_course
+    IdentitiesOnly yes
+\end{verbatim}
+可以使用\verb|ssh oslab-server|直接登录.\\
+\begin{figure}[H]
+    \centering
+    \includegraphics[width = 0.49\textwidth]{ssh_keylogin.png}
+    \caption{密钥对生成与普通用户登录}
+\end{figure}
+\textbf{环境准备, 激活.venv}\\
+上传文件与解压, 完成后如图\ref{after_unzip}.\\
+\begin{figure}[H]
+    \centering
+    \includegraphics[width = 0.49\textwidth]{after_unzip.png}
+    \caption{解压文件}
+    \label{after_unzip}
+\end{figure}
+\begin{figure}
+\centering
+\includegraphics[width = 0.49\textwidth]{install_python.png}
+\caption{安装python}
+\end{figure}
+激活venv环境, 如图\ref{activate}\\
+\begin{figure}[H]
+\centering
+\includegraphics[width = 0.49\textwidth]{activate.venv.png}
+\caption{激活环境}
+\label{activate}
+\end{figure}
+\textbf{MCP测试}
+\begin{verbatim}
+python mcp_check.py --list
+python mcp_check.py get_time
+python mcp_check.py --module memory --list
+python mcp_check.py --module filesystem --list
+python mcp_check.py --module process --list
+
+mkdir -p evidence
+python mcp_check.py get_time > evidence/get-time.json
+python mcp_check.py get_filesystem_info \
+    --args '{"path":"../"}' > evidence/reject-path.json
+python validate_lab.py --require-openeuler --require-version 24.03
+python host.py --mock --output evidence/mock.json
+\end{verbatim}
+输出见附录.\\
+\section{2}
+
+\begin{appendix}
+\section{输出}
+\subsection{18节测试-CLI输出}
+即同目录下mcp\_check.txt
+
+\subsection{19节.json文件输出}
+\begin{verbatim}
+
+\end{verbatim}
+\end{appendix}
+\end{document}

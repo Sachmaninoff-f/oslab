@@ -1,0 +1,7 @@
+\contentsline {section}{\numberline {1}环境准备}{2}{}%
+\contentsline {subsection}{\numberline {1.1}购买服务器}{2}{}%
+\contentsline {subsection}{\numberline {1.2}连接服务器}{2}{}%
+\contentsline {section}{\numberline {2}2}{6}{}%
+\contentsline {section}{\numberline {A}输出}{6}{}%
+\contentsline {subsection}{\numberline {A.1}18节测试-CLI输出}{6}{}%
+\contentsline {subsection}{\numberline {A.2}19节.json文件输出}{6}{}%
