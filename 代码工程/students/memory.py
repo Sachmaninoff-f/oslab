@@ -1,6 +1,9 @@
 """内存实验。get_memory_info是已提供的示例，其余TODO由学生完成。"""
 from lab_common import psutil,result,own_process,integer,duration,StudentTaskPending
 from students.algorithms import REFERENCE,page_replace
+import re
+import sys
+import os
 
 
 def get_memory_info() -> dict:
@@ -30,6 +33,37 @@ def list_top_processes(limit: int=5) -> dict:
     """
     integer(limit,1,10,'limit')
     # TODO：过滤、采样和排序；每项结果必须来自当前真实进程。
+
+    current_uid = os.getuid()
+    processes = []
+    excluded = 0
+    for proc in psutil.process_iter():
+        try:
+            uid = proc.uids().real
+            if uid != current_uid:
+                continue
+            rss = proc.memory_info().rss
+            processes.append({
+                'pid': proc.pid,
+                'ppid': proc.ppid(),
+                'name': proc.name(),
+                'rss': rss
+            })
+        except(psutil.NoSuchProcess, psutil.AccessDenied):
+            excluded += 1
+            continue
+
+    processes.sort(key=lambda p: p['rss'], reverse=True)
+    top_proc = processes[:limit]
+    data = {
+        'processes': top_proc,
+        'excluded': excluded
+    }
+    return result(
+        'psutil.process_iter / memory_info',
+        data,
+        units={'rss': 'bytes'},
+    )
     raise StudentTaskPending('M1','students/memory.py:list_top_processes')
 
 
@@ -44,6 +78,55 @@ def parse_smaps(text: str,limit: int=12) -> list:
     """
     integer(limit,1,20,'limit')
     # TODO：识别映射头与后续指标的所属关系，截断需由调用者声明。
+    target_fields = {
+        'Size': 'Size_KiB',
+        'Rss': 'Rss_KiB',
+        'Pss': 'Pss_KiB',
+        'Private_Dirty': 'Private_Dirty_KiB'
+    }
+    mappings = []
+    current = None
+    header_pattern = re.compile(
+        r'^([0-9a-fA-F]+-[0-9a-fA-F]+)\s+(\S{4})\s+'
+    )
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        match = header_pattern.match(line)
+        if match:
+            if current is not None:
+                mappings.append(current)
+                if len(mappings) >= limit:
+                    break
+            parts = line.split(maxsplit=5)
+            #a header like: 7f1234000000-7f1234020000 rw-p 00000000 00:00 0 [heap]
+            raw_label = parts[5] if len(parts) > 5 else ''
+            if raw_label.startswith('[') and ']' in raw_label:
+                label = raw_label.split(']', 1)[0] + ']'
+            elif raw_label:
+                label = os.path.basename(raw_label)
+            else:
+                label = ''
+            current = {
+                'address': match.group(1),
+                'permissions': match.group(2),
+                'label': label
+            }
+            continue
+        if current is not None:
+            metric_match = re.match(
+                r'^(\w+):\s+(\d+)\s+kB\b',
+                line
+            )
+            if metric_match:
+                field = metric_match.group(1)
+                value = int(metric_match.group(2))
+                if field in target_fields:
+                    current[target_fields[field]] = value
+    if current is not None and len(mappings) < limit:
+        mappings.append(current)
+    return mappings
     raise StudentTaskPending('M2a','students/memory.py:parse_smaps')
 
 
@@ -58,6 +141,50 @@ def get_process_memory(pid: int,max_maps: int=12) -> dict:
     """
     integer(max_maps,1,20,'max_maps');proc=own_process(pid)
     # TODO：真实读取proc、调用自己的parse_smaps，再使用result封装。
+    name = proc.name()
+    memory = proc.memory_info()._asdict()
+
+    maps = []
+    maps_partial = False
+    limitations = [
+        'RSS可能重复诗篇共享页, 不能等同于私有物理内存. '
+    ]    
+
+    if sys.platform.startswith('linux'):
+        smaps_path = f'/proc/{pid}/smaps'
+        with open(smaps_path, 'rb') as f:
+            raw = f.read(2_000_001)
+        truncated = len(raw) > 2_000_000
+        raw = raw[:2_000_000]
+        smaps_text = raw.decode('utf-8', errors='replace')
+        maps = parse_smaps(smaps_text, max_maps)
+        header_pattern = re.compile(
+            r'^[0-9a-fA-F]+-[0-9a-fA-F]+\s+\S{4}\s+',
+            re.MULTILINE # 内部行首
+        )
+        total_maps = len(header_pattern.findall(smaps_text))
+        maps_partial = truncated or total_maps > max_maps
+        if maps_partial:
+            limitations.append('映射列表可能不完整，已按读取字节数和映射数量限制截断。')
+    else :
+        limitations.append('当前平台不是Linux，无法读取/proc/PID/smaps。')
+        maps_partial = True
+    data = {
+        'pid': pid,
+        'name': name,
+        'memory': memory,
+        'maps': maps,
+        'maps_partial': maps_partial
+    }   
+    return result(
+        'psutil.Process.memory_info + /proc/PID/smaps',
+        data,
+        units={
+            'memory': 'bytes',
+            'maps': 'KiB'
+        },
+        limitations=limitations
+    ) 
     raise StudentTaskPending('M2','students/memory.py:get_process_memory')
 
 
@@ -73,6 +200,67 @@ def analyze_memory_patterns(pages: list[int]|None=None) -> dict:
     """
     pages=REFERENCE if pages is None else pages
     # TODO：校验序列、定义分母和无复用情况，再计算指标。
+
+    if not isinstance(pages, list):
+        raise ValueError("pages must be a list")
+    if not 1 <= len(pages) <= 128:
+        raise ValueError("pages length must be between 1 and 128")
+    for page in pages:
+        if isinstance(page, bool) or not isinstance(page, int):
+            raise ValueError("each page must be an integer")
+        if not 0 <= page <= 4095:
+            raise ValueError("each page must be between 0 and 4095")
+
+    length = len(pages)
+    distinct_pages = len(set(pages))
+    repeated_references = length - distinct_pages
+
+    last_seen = {}
+    reuse_intervals = []
+    for index, page in enumerate(pages):
+        if page in last_seen:
+            interval = index - last_seen[page]
+            reuse_intervals.append(interval)
+        last_seen[page] = index
+    if reuse_intervals:
+        mean_reuse_interval = (
+            sum(reuse_intervals) / len(reuse_intervals)
+        )
+    else:
+        mean_reuse_interval = None
+    if length == 1:
+        adjacent_page_ratio = 0.0
+    else:
+        adjacent_count = 0
+        for index in range(1, length):
+            if abs(pages[index] - pages[index - 1]) <= 1:
+                adjacent_count += 1
+        adjacent_page_ratio = adjacent_count / (length - 1)
+    data = {
+        "length": length,
+        "distinct_pages": distinct_pages,
+        "repeated_references": repeated_references,
+        "mean_reuse_interval": mean_reuse_interval,
+        "adjacent_page_ratio": adjacent_page_ratio
+    }
+    return result(
+        "explicit page reference sequence",
+        data,
+        units={
+            "length": "references",
+            "distinct_pages": "pages",
+            "repeated_references": "references",
+            "mean_reuse_interval": "references",
+            "adjacent_page_ratio": "fraction"
+        },
+        kind="simulation",
+        limitations=[
+            "结果仅描述输入的页号序列，不能据此认定真实程序的时间或空间局部性。"
+        ]
+    )
+
+
+
     raise StudentTaskPending('M3','students/memory.py:analyze_memory_patterns')
 
 
