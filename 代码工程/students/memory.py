@@ -4,6 +4,8 @@ from students.algorithms import REFERENCE,page_replace
 import re
 import sys
 import os
+import time
+from datetime import datetime, timezone
 
 
 def get_memory_info() -> dict:
@@ -273,7 +275,17 @@ def simulate_page_fault(algorithm='FIFO',frames=3,pages=None,seed=42) -> dict:
                   page_replace(REFERENCE if pages is None else pages,frames,algorithm,seed),
                   kind='simulation',units={'fault_rate':'fraction','faults':'count'})
 
-
+def _parse_proc_stat_faults(text: str) -> dict:
+    end = text.rfind(')')
+    if end == -1:
+        raise ValueError("无效的 /proc/PID/stat 内容")
+    fields = text[end + 1:].split()
+    if len(fields) <= 9:
+        raise ValueError("stat字段数量不足")
+    return {
+        'minor_faults': int(fields[7]),
+        'major_faults': int(fields[9])
+    }
 def read_proc_faults(pid: int) -> dict:
     """【TODO M4a】解析/proc/PID/stat中的minor_faults、major_faults累计计数。
 
@@ -281,6 +293,17 @@ def read_proc_faults(pid: int) -> dict:
     整行直接split后用固定下标。调用者负责同用户检查；本函数不改内核计数。
     可自行另写纯文本解析函数，用包含特殊comm的短样本验证字段位置。
     """
+    """     一个/proc/PID/stat格式大概是: 
+            PID (comm) state ppid pgrp session ... minflt cminflt majflt ...
+    """
+
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        raise ValueError("pid must be an positive integer")
+    with open(f'/proc/{pid}/stat', 'r') as f:
+        text = f.read()
+    return _parse_proc_stat_faults(text)
+
+
     raise StudentTaskPending('M4a','students/memory.py:read_proc_faults')
 
 
@@ -295,4 +318,89 @@ def sample_process_memory(pid: int,samples=3,interval=0.2) -> dict:
     """
     integer(samples,2,10,'samples');duration(interval,0.1,0.5);proc=own_process(pid)
     # TODO：采样、存活和PID复用检查、计数差与局限说明。
+
+    create_time = proc.create_time()
+    is_linux = sys.platform.startswith('linux')
+    sample_list = []
+
+    def check_process():
+        try:
+            current = psutil.Process(pid)
+            if not current.is_running() or current.create_time() != create_time:
+                raise ValueError('process exited or PID was reused')
+        except psutil.NoSuchProcess:
+            raise ValueError('process exited or PID was reused')
+            
+    for index in range(samples):
+        check_process()
+
+        sampled_at = datetime.now(timezone.utc).isoformat()
+        monotonic_seconds = time.monotonic()
+
+        rss_bytes = proc.memory_info().rss
+        swap = psutil.swap_memory()
+
+        item = {
+            'sampled_at': sampled_at,
+            'monotonic_seconds': monotonic_seconds,
+            'rss_bytes': rss_bytes,
+            'system_swap_in_bytes': swap.sin,
+            'system_swap_out_bytes': swap.sout
+        }
+
+        if is_linux:
+            faults = read_proc_faults(pid)
+            item['minor_faults'] = faults['minor_faults']
+            item['major_faults'] = faults['major_faults']
+
+        check_process()
+        sample_list.append(item)
+
+        if index < samples - 1:
+            time.sleep(interval)
+    first = sample_list[0]
+    last = sample_list[-1]
+
+    delta = {
+        'rss_bytes': last['rss_bytes'] - first['rss_bytes'],
+        'system_swap_in_bytes': last['system_swap_in_bytes'] - first['system_swap_in_bytes'],
+        'system_swap_out_bytes': last['system_swap_out_bytes'] - first['system_swap_out_bytes'],
+        'elapsed_monotonic_seconds': last['monotonic_seconds'] - first['monotonic_seconds']
+    }
+    if is_linux:
+        delta['minor_faults'] = (
+            last['minor_faults'] - first['minor_faults']
+        )
+        delta['major_faults'] = (
+            last['major_faults'] - first['major_faults']
+        )
+
+    data = {
+        'pid': pid,
+        'samples': sample_list,
+        'delta': delta
+    }
+    return result(
+        'psutil.Process.memory_info + psutil.swap_memory + /proc/PID/stat',
+        data,
+        units={
+            'rss_bytes': 'bytes',
+            'system_swap_in_bytes': 'bytes',
+            'system_swap_out_bytes': 'bytes',
+            'minor_faults': 'count',
+            'major_faults': 'count',
+            'elapsed_monotonic_seconds': 'seconds'
+        },
+        limitations=[
+            'system swap是全局系统统计，不能当作当前进程的独立IO。',
+            'minor/major faults是缺页次数，不能直接等同于磁盘读写次数。',
+            'RSS变化不等于物理内存使用量的等量变化。',
+            '一次有限时间采样不足以单独证明内存抖动。'
+        ]
+    )
+
+
+
+
     raise StudentTaskPending('M4','students/memory.py:sample_process_memory')
+ 

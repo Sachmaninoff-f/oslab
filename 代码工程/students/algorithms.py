@@ -22,7 +22,117 @@ def page_replace(pages,frames=3,algorithm='FIFO',seed=42) -> dict:
     """
     integer(frames,1,16,'frames');integer(seed,0,2**32-1,'seed')
     # TODO：输入校验、策略状态与每次引用的轨迹。可分阶段完成各算法。
-    raise StudentTaskPending('A1','students/algorithms.py:page_replace')
+
+    """参数检验"""
+    if not isinstance(pages, list):
+        raise ValueError("pages must be a list")
+    if not 1 <= len(pages) <= 128:
+        raise ValueError("pages length must be between 1 and 128")
+    for page in pages:
+        if isinstance(page, bool) or not isinstance(page, int):
+            raise ValueError("each page must be an integer")
+        if not 0 <= page <= 4095:
+            raise ValueError("ecah page must be between 0 and 4095")
+    if not isinstance(algorithm, str):
+        raise ValueError("algorithm must be a string")
+    algorithm = algorithm.upper()
+    supported = ("FIFO", "LRU", "CLOCK", "OPT")
+    if algorithm not in supported:
+        if algorithm in ("RANDOM", "SECOND_CHANCE", "HYBRID"):
+            raise StudentTaskPending("A1", "students/algorithm.py:page_replace")
+        raise ValueError("unsupported algorithm")
+    
+    """ """
+    frame_list = [None] * frames
+    faults = 0
+    log = []
+
+    fifo_pointer = 0
+
+    last_used = {}
+
+    reference_bits = [0] * frames
+    hand = 0
+
+    for index, page in enumerate(pages):
+        hit = page in frame_list
+        evicted = None
+        cleared_slots = []
+
+        if hit:
+            slot = frame_list.index(page)
+            if algorithm == "LRU":
+                last_used[page] = index
+            if algorithm == "ClOCK":
+                reference_bits[slot] = 1
+        else:
+            faults += 1
+            if None in frame_list:
+                slot = frame_list.index(None)
+            else:
+                if algorithm == "FIFO":
+                    slot = fifo_pointer
+                    fifo_pointer = (fifo_pointer + 1) % frames
+                elif algorithm == "LRU":
+                    slot = min(range(frames), key=lambda i: last_used[frame_list[i]])
+                elif algorithm == "OPT":
+                    def next_use(slot_index):
+                        old_page = frame_list[slot_index]
+                        try:
+                            return pages.index(old_page, index + 1)
+                        except ValueError:
+                            return float("inf")
+                    slot = max(range(frames), key=next_use)
+                elif algorithm == "CLOCK":
+                    while reference_bits[hand] == 1:
+                        reference_bits[hand] = 0
+                        cleared_slots.append(hand)
+                        hand = (hand + 1) % frames
+                    slot = hand
+                    hand = (hand + 1) % frames
+
+                evicted = frame_list[slot]
+                if algorithm == "LRU":
+                    del last_used[evicted]
+            """挑选受害者"""
+            frame_list[slot] = page
+            if algorithm == "LRU":
+                last_used[page] = index
+            if algorithm == "CLOCK":
+                reference_bits[slot] = 1
+
+        step_record = {
+            "step": index + 1,
+            "page": page,
+            "hit": hit,
+            "evicted": evicted,
+            "frames": frame_list.copy()
+        }
+        if algorithm == "CLOCK":
+            step_record["reference_bits"] = reference_bits.copy()
+            step_record["hand"] = hand
+            step_record["cleared_slots"] = cleared_slots
+        log.append(step_record)
+    
+    fault_rate = faults / len(pages)
+    return {
+        "algorithm": algorithm,
+        "selected_algorithm": algorithm,
+        "seed": seed,
+        "frame_count": frames,
+        "faults": faults,
+        "fault_rate": fault_rate,
+        "log": log,
+        "assumptions": [
+            "这是页面置换教学模拟，不读取真实物理内存。",
+            "OPT假设能够预知未来页面访问序列。",
+            "CLOCK使用引用位和循环指针选择淘汰页面。"
+        ]
+    }
+
+
+
+    #raise StudentTaskPending('A1','students/algorithms.py:page_replace')
 
 
 def scheduler(jobs,algorithm='RR',quantum=2,boost_interval=20) -> dict:
