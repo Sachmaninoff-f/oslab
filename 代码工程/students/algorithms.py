@@ -152,8 +152,92 @@ def scheduler(jobs,algorithm='RR',quantum=2,boost_interval=20) -> dict:
     无就绪任务记录IDLE；固定模拟上限避免无限循环。只比较有限输入，不证明无饥饿。
     """
     integer(quantum,1,10,'quantum');integer(boost_interval,0,100,'boost_interval')
-    # TODO：校验输入，维护pending/ready/running/blocked/done，生成轨迹和指标。
-    raise StudentTaskPending('A2','students/algorithms.py:scheduler')
+    import copy
+    if not isinstance(jobs,list) or not 1<=len(jobs)<=12: raise ValueError('jobs must contain 1..12 jobs')
+    normalized=[]; ids=set()
+    for j in jobs:
+        if not isinstance(j,dict): raise ValueError('each job must be a dict')
+        jid=j.get('id'); arr=j.get('arrival')
+        if not isinstance(jid,str) or not 1<=len(jid)<=12 or jid.upper()=='IDLE' or jid in ids: raise ValueError('job id must be unique, 1..12 chars, and not IDLE')
+        ids.add(jid)
+        if type(arr) is not int or not 0<=arr<=50: raise ValueError('arrival must be integer 0..50')
+        if ('burst' in j)==('bursts' in j): raise ValueError('provide exactly one of burst or bursts')
+        seq=j.get('bursts',[j.get('burst')])
+        if not isinstance(seq,list) or not 1<=len(seq)<=9 or len(seq)%2!=1 or any(type(x)is not int or not 1<=x<=30 for x in seq): raise ValueError('bursts must be odd-length list of integers 1..30')
+        if sum(seq[::2])>90: raise ValueError('total CPU burst must be <=90')
+        pr=j.get('priority',0)
+        if type(pr)is not int or pr not in (0,1,2): raise ValueError('priority must be 0, 1, or 2')
+        normalized.append({'id':jid,'arrival':arr,'bursts':seq,'priority':pr,'order':len(normalized)})
+    algorithm=algorithm.upper()
+    if algorithm not in ('FCFS','SJF','RR','MLFQ'): raise ValueError('unsupported algorithm')
+    if algorithm=='MLFQ':
+        # This implementation explicitly uses fixed levels, RR quanta q/2q/4q,
+        # strict higher-level preemption, and boosts all ready/running jobs periodically.
+        levels=[[] for _ in range(3)]; rem={j['id']:j['bursts'][0] for j in normalized}
+        idx={j['id']:0 for j in normalized}; quant={j['id']:quantum*(2**j['priority']) for j in normalized}
+        pri={j['id']:j['priority'] for j in normalized}; run_left=0
+    else: levels=None
+    state={j['id']:{'cpu_time':0,'io_time':sum(j['bursts'][1::2]),'waiting':0,'response':None,'completion':None,'max_ready_wait':0,'ready_since':None,'burst_index':0,'remaining':j['bursts'][0]} for j in normalized}
+    pending=sorted(normalized,key=lambda j:(j['arrival'],j['order'])); ready=[]; blocked=[]; timeline=[]; events=[]; current=None; slice_left=0; t=0; last_boost=0
+    def enqueue(jid,when,priority=None):
+        st=state[jid]; st['ready_since']=when
+        if algorithm=='MLFQ':
+            if priority is not None: pri[jid]=priority
+            levels[pri[jid]].append(jid)
+        else: ready.append(jid)
+    def drain(now):
+        while pending and pending[0]['arrival']<=now: enqueue(pending.pop(0)['id'],now)
+        for done in [x for x in blocked if x[0]<=now]:
+            blocked.remove(done); jid=done[1]; st=state[jid]; st['burst_index']+=1; st['remaining']=normalized[next(i for i,z in enumerate(normalized) if z['id']==jid)]['bursts'][st['burst_index']]; enqueue(jid,now)
+    limit=100000
+    while any(s['completion'] is None for s in state.values()) and t<limit:
+        drain(t)
+        if algorithm=='MLFQ' and boost_interval and t>0 and t%boost_interval==0:
+            allready=[x for q in levels for x in q]
+            if current is not None: allready.append(current)
+            for q in levels:q.clear()
+            for jid in allready: pri[jid]=0; quant[jid]=quantum; levels[0].append(jid)
+            if current is not None: current=None
+            events.append({'time':t,'event':'priority_boost'})
+        if current is not None and algorithm=='MLFQ' and any(levels[p] for p in range(pri[current])):
+            enqueue(current,t); current=None
+        if current is None:
+            if algorithm=='MLFQ':
+                current=next((levels[p].pop(0) for p in range(3) if levels[p]),None)
+            elif ready:
+                if algorithm=='SJF': current=min(ready,key=lambda x:(state[x]['remaining'],next(j['order'] for j in normalized if j['id']==x)))
+                else: current=ready[0]
+                ready.remove(current)
+            if current is not None:
+                st=state[current]; waited=t-st['ready_since']; st['waiting']+=waited; st['max_ready_wait']=max(st['max_ready_wait'],waited); st['ready_since']=None
+                if st['response'] is None: st['response']=t-next(j['arrival'] for j in normalized if j['id']==current)
+                slice_left=quant[current] if algorithm=='MLFQ' else quantum if algorithm=='RR' else 10**9
+        if current is None:
+            if not pending and not blocked: break
+            next_t=min([pending[0]['arrival']] if pending else []+[x[0] for x in blocked])
+            if timeline and timeline[-1]['id']=='IDLE' and timeline[-1]['end']==t: timeline[-1]['end']=next_t
+            else: timeline.append({'id':'IDLE','start':t,'end':next_t})
+            t=next_t; continue
+        if not timeline or timeline[-1]['id']!=current or timeline[-1]['end']!=t: timeline.append({'id':current,'start':t,'end':t+1})
+        else: timeline[-1]['end']+=1
+        st=state[current]; st['remaining']-=1; st['cpu_time']+=1; slice_left-=1; t+=1; drain(t)
+        if st['remaining']==0:
+            seq=next(j['bursts'] for j in normalized if j['id']==current)
+            if st['burst_index']+1<len(seq): blocked.append((t+seq[st['burst_index']+1],current))
+            else: st['completion']=t
+            current=None
+        elif algorithm in ('RR','MLFQ') and slice_left==0:
+            if algorithm=='MLFQ':
+                pri[current]=min(2,pri[current]+1); quant[current]=quantum*(2**pri[current]); enqueue(current,t)
+            else: enqueue(current,t)
+            current=None
+    if t>=limit: raise RuntimeError('simulation limit reached')
+    rows=[]
+    for j in normalized:
+        s=state[j['id']]; turn=s['completion']-j['arrival']
+        rows.append({'id':j['id'],'arrival':j['arrival'],'completion':s['completion'],'turnaround':turn,'waiting':s['waiting'],'response':s['response'],'cpu_time':s['cpu_time'],'io_time':s['io_time'],'max_ready_wait':s['max_ready_wait']})
+    makespan=max((x['end'] for x in timeline),default=0); means=lambda k:sum(x[k] for x in rows)/len(rows)
+    return {'algorithm':algorithm,'timeline':timeline,'jobs':rows,'events':events,'mean_waiting':means('waiting'),'mean_response':means('response'),'mean_turnaround':means('turnaround'),'cpu_utilization':sum(x['cpu_time'] for x in rows)/makespan if makespan else 0,'assumptions':['离散单CPU tick；CPU与IO段按bursts交替，等待时间只累计就绪队列时间。','FCFS与SJF非抢占；SJF按当前CPU段选择。','RR在每个tick先接纳到达和IO完成，再将时间片耗尽任务放回队尾。','MLFQ采用q/2q/4q时间片，时间片耗尽降级，高级队列可抢占低级任务；IO完成保留当前级别并重置该级时间片。','MLFQ周期提升将运行及就绪任务提升到最高级；模拟结果不证明普遍最优或无饥饿。']}
 
 
 def disk_allocate(strategy='contiguous',blocks=24,operations=None,block_size=4096) -> dict:
