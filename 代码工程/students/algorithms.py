@@ -257,5 +257,57 @@ def disk_allocate(strategy='contiguous',blocks=24,operations=None,block_size=409
     提示：先设计空闲块表示和事务式分配，画出同操作序列下三种策略的块图。
     """
     integer(blocks,1,128,'blocks');integer(block_size,64,65536,'block_size')
-    # TODO：分配、释放、失败回滚、空间成本与逐步块图。
-    raise StudentTaskPending('A3','students/algorithms.py:disk_allocate')
+    import math
+    strategy=strategy.lower()
+    aliases={'contiguous':'contiguous','linked':'linked','indexed':'indexed'}
+    if strategy not in aliases: raise ValueError('strategy must be contiguous, linked, or indexed')
+    if operations is None: operations=DISK_OPS
+    if not isinstance(operations,list) or not 1<=len(operations)<=32: raise ValueError('operations must contain 1..32 items')
+    free=[True]*blocks; files={}; log=[]
+    def metrics():
+        runs=[]; n=0
+        for x in free:
+            if x:n+=1
+            else:runs.append(n);n=0
+        runs.append(n); f=sum(free); largest=max(runs,default=0)
+        logical=sum(v['logical_bytes'] for v in files.values()); waste=sum(v['internal_waste_bytes'] for v in files.values()); meta=sum(v['metadata_bytes'] for v in files.values())
+        return {'free_blocks':f,'largest_free_run':largest,'free_run_fragmentation':(1-largest/f if f else 0),'logical_bytes':logical,'internal_waste_bytes':waste,'metadata_bytes':meta,'allocated_fraction':(blocks-f)/blocks}
+    for raw in operations:
+        if isinstance(raw,dict): action=raw.get('action'); name=raw.get('name'); amount=raw.get('blocks'); size=raw.get('size_bytes')
+        elif isinstance(raw,(tuple,list)) and len(raw)==3: action,name,amount=raw; size=None
+        else: raise ValueError('operation must be dict or (action,name,value)')
+        if action not in ('create','delete') or not isinstance(name,str) or not name: raise ValueError('invalid action or name')
+        success=False; error=None; allocated=[]; index_block=None
+        if action=='delete':
+            if name not in files:error='file does not exist'
+            else:
+                fdata=files.pop(name)
+                for b in fdata['data_blocks']+[fdata['index_block']] if fdata['index_block'] is not None else fdata['data_blocks']:free[b]=True
+                success=True
+        elif name in files:error='file already exists'
+        else:
+            if size is not None:
+                if type(size)is not int or size<1:raise ValueError('size_bytes must be positive integer')
+                logical=size; need=math.ceil(size/block_size)
+            else:
+                if type(amount)is not int or not 1<=amount<=128:raise ValueError('blocks must be integer 1..128')
+                need=amount; logical=need*block_size
+            if strategy=='indexed' and need>block_size//8:error='file exceeds single-index capacity'
+            elif strategy=='indexed' and sum(free)<need+1:error='insufficient free blocks'
+            elif strategy!='indexed' and sum(free)<need:error='insufficient free blocks'
+            else:
+                if strategy=='contiguous':
+                    run=[]
+                    for b,x in enumerate(free):
+                        run=run+[b] if x else []
+                        if len(run)==need: allocated=run; break
+                    if not allocated:error='no contiguous free run'
+                else: allocated=[b for b,x in enumerate(free) if x][:need]
+                if error is None:
+                    if strategy=='indexed':
+                        index_block=next(b for b,x in enumerate(free) if x and b not in allocated)
+                        free[index_block]=False
+                    for b in allocated:free[b]=False
+                    files[name]={'data_blocks':allocated,'index_block':index_block,'logical_bytes':logical,'internal_waste_bytes':need*block_size-logical,'metadata_bytes':8*need if strategy=='linked' else (block_size if strategy=='indexed' else 0)}; success=True
+        snap=metrics(); log.append({'operation':{'action':action,'name':name},'success':success,'error':error,'map':[next((n for n,v in files.items() if b in v['data_blocks']),f'[{n}]' if v['index_block']==b else None) for b in range(blocks) for n,v in []] if False else [next((n for n,v in files.items() if b in v['data_blocks']), next((f'[{n}]' for n,v in files.items() if v['index_block']==b),None)) for b in range(blocks)],'allocated_this_step':allocated,'index_block':index_block,'free_blocks':snap['free_blocks'],'largest_free_run':snap['largest_free_run'],'free_run_fragmentation':snap['free_run_fragmentation'],'logical_bytes':snap['logical_bytes'],'internal_waste_bytes':snap['internal_waste_bytes'],'metadata_bytes':snap['metadata_bytes'],'allocated_fraction':snap['allocated_fraction']})
+    return {'strategy':strategy,'block_count':blocks,'block_size_bytes':block_size,'files':files,'log':log,'assumptions':['抽象块模型；链接分配每个数据块计8字节指针元数据，索引分配额外占用一个索引块。','碎片率仅为当前空闲连续段的模拟指标，不代表真实设备性能。']}

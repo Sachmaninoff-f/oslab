@@ -345,8 +345,47 @@ def trace_file_access(path='.',seconds=3) -> dict:
     提示：先查inotify系统接口；可以用ctypes或经课程确认的依赖，不必为事件提权。
     """
     duration(seconds,0.1,10);target=safe_path(path)
-    # TODO：平台判断、初始化监视、限时读取、事件解析、finally资源回收。
-    raise StudentTaskPending('F3','students/filesystem.py:trace_file_access')
+    if os.name!='posix' or not os.path.exists('/proc/self'): return result('inotify',error='UNSUPPORTED_PLATFORM',limitations=['inotify仅支持Linux'])
+    import ctypes, select, struct
+    libc=ctypes.CDLL(None,use_errno=True)
+    init=getattr(libc,'inotify_init1',None)
+    if init is None: return result('inotify',error='UNSUPPORTED_PLATFORM',limitations=['系统未提供inotify_init1'])
+    fd=init(os.O_NONBLOCK | getattr(os,'O_CLOEXEC',0))
+    if fd<0: raise OSError(ctypes.get_errno(),os.strerror(ctypes.get_errno()))
+    mask={'ACCESS':0x1,'MODIFY':0x2,'CLOSE_WRITE':0x8,'CLOSE_NOWRITE':0x10,'OPEN':0x20,'CREATE':0x100,'DELETE':0x200,'Q_OVERFLOW':0x4000}
+    watch_mask=0x1|0x2|0x8|0x10|0x20|0x100|0x200
+    events=[]; overflow=False; truncated=False; started=time.monotonic(); deadline=started+seconds
+    try:
+        add=libc.inotify_add_watch; add.argtypes=[ctypes.c_int,ctypes.c_char_p,ctypes.c_uint32]; add.restype=ctypes.c_int
+        wd=add(fd,os.fsencode(target),watch_mask)
+        if wd<0: raise OSError(ctypes.get_errno(),os.strerror(ctypes.get_errno()))
+        while len(events)<32:
+            remaining=deadline-time.monotonic()
+            if remaining<=0: break
+            ready,_,_=select.select([fd],[],[],remaining)
+            if not ready: break
+            try: buf=os.read(fd,65536)
+            except BlockingIOError: continue
+            offset=0
+            while offset+16<=len(buf):
+                event_wd, bits, cookie, name_len=struct.unpack_from('iIII',buf,offset)
+                end=offset+16+name_len
+                if end>len(buf): truncated=True; break
+                raw=buf[offset+16:end].split(b'\0',1)[0]
+                name=os.fsdecode(raw) if raw else ''
+                if bits & mask['Q_OVERFLOW']: overflow=True
+                labels=[label for label,bit in mask.items() if label!='Q_OVERFLOW' and bits&bit]
+                if labels:
+                    events.append({'name':name,'events':labels})
+                    if len(events)>=32:
+                        truncated=True
+                        if end<len(buf): truncated=True
+                        break
+                offset=end
+    finally:
+        os.close(fd)
+    elapsed=min(time.monotonic()-started,seconds)
+    return result('inotify',{'events':events[:32],'requested_seconds':seconds,'duration_seconds':elapsed,'truncated':truncated,'overflow':overflow},units={'duration_seconds':'seconds','events':'events'},limitations=['只观察目标目录这一层；内核可能合并事件，无法识别读取进程或字节数。','无事件不代表没有访问；达到32条或缓冲区溢出时结果可能不完整。'])
 
 
 def simulate_disk_allocation(strategy='contiguous',blocks=24,operations=None,block_size=4096) -> dict:
